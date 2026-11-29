@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Hands-free Instagram DM automation for `<country>_instagram_leads.csv`.
-- Extracts country name from CSV filename (e.g., `spain`).
-- Uses `COUNTRY_LANGUAGE_MAP` / Ollama (`qwen2.5:7b`) ONCE at startup to resolve
-  the country's main business language and generate a single-line DM template
-  with `{BUSINESS_NAME}`.
+Hands-free Instagram DM automation for `<city>_instagram_leads.csv`.
+- Extracts city name from CSV filename (e.g., `dublin`, `sevilla`).
+- Always asks Ollama (`qwen2.5:7b`) ONCE at startup for the spoken language
+  of that city and generates a single-line outreach message template with `{BUSINESS_NAME}`.
 - Automatically sets the default limit to the number of lines in the CSV
   (unless `--limit N` is passed).
 - Checks `sent_instagram.log`, skips already-sent accounts, clicks the
@@ -25,45 +24,9 @@ import requests
 
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
 
-COUNTRY_LANGUAGE_MAP = {
-    "ireland": "English",
-    "united kingdom": "English",
-    "uk": "English",
-    "england": "English",
-    "scotland": "English",
-    "wales": "English",
-    "united states": "English",
-    "usa": "English",
-    "canada": "English",
-    "australia": "English",
-    "new zealand": "English",
-    "spain": "Spanish",
-    "españa": "Spanish",
-    "italy": "Italian",
-    "italia": "Italian",
-    "france": "French",
-    "germany": "German",
-    "portugal": "Portuguese",
-    "morocco": "French",
-    "maroc": "French",
-    "belgium": "French",
-    "switzerland": "German",
-    "netherlands": "Dutch",
-}
-
-ENGLISH_DM_TEMPLATE = (
-    "Hi {BUSINESS_NAME}! I found your business on Google Maps and noticed you "
-    "don't seem to have a website. I'm a web developer, and I think your "
-    "business could benefit from a simple website where customers can discover "
-    "your services, photos, opening hours and contact information. I'd be "
-    "happy to create a personalized website demo for your business, completely "
-    "free, with no obligation. Would you be interested in seeing it? Best "
-    "regards! bourais business"
-)
-
 # Distinct ANSI colors per step
 RESET = "\033[0m"
-CYAN = "\033[96m"      # Country, language detection & next account
+CYAN = "\033[96m"      # City, language detection & next account
 MAGENTA = "\033[95m"   # Ollama message generation
 YELLOW = "\033[93m"    # Generated message & log check
 GREEN = "\033[92m"     # Sending, chat close & saved confirmation
@@ -76,19 +39,19 @@ def colorize(text: str, color: str) -> str:
   return f"{color}{text}{RESET}"
 
 
-def extract_country(csv_path: Path) -> str:
+def extract_city(csv_path: Path) -> str:
   stem = csv_path.stem.lower()
   cleaned = re.sub(
       r"(_instagram_leads|_ig_leads|_instagram|_ig|_leads)$",
       "",
       stem,
   )
-  country = cleaned.replace("_", " ").strip()
-  if not country:
+  city = cleaned.replace("_", " ").strip()
+  if not city:
     sys.exit(
-        colorize(f"Error: Cannot detect country from '{csv_path.name}'.", RED)
+        colorize(f"Error: Cannot detect city from '{csv_path.name}'.", RED)
     )
-  return country
+  return city
 
 
 def clean_model_text(raw: str) -> str:
@@ -108,12 +71,13 @@ def call_ollama(
     user_prompt: str,
     model: str,
     ollama_url: str,
-    num_predict: int = 220,
-    temperature: float = 0.1,
+    num_predict: int = 160,
+    temperature: float = 0.25,
 ) -> str:
   payload = {
       "model": model,
       "stream": False,
+      "think": False,
       "messages": [
           {"role": "system", "content": system_prompt},
           {"role": "user", "content": user_prompt},
@@ -129,91 +93,85 @@ def call_ollama(
   return clean_model_text(content)
 
 
-def detect_business_language(country: str, model: str, ollama_url: str) -> str:
-  mapped = COUNTRY_LANGUAGE_MAP.get(country.strip().lower())
-  if mapped:
-    return mapped
-
-  try:
-    lang_raw = call_ollama(
-        system_prompt=(
-            "Output ONLY the primary language used for business communication "
-            "in the given country, in ONE word (e.g., English, Spanish, "
-            "Italian, French). No extra text."
-        ),
-        user_prompt=f"Country: {country}",
-        model=model,
-        ollama_url=ollama_url,
-        num_predict=15,
-        temperature=0.0,
-    )
-    words = re.findall(r"[A-Za-zÀ-ÿ-]+", lang_raw)
-    return words[0].capitalize() if words else "English"
-  except Exception:
-    return "English"
-
-
 def detect_language_and_generate_dm(
-    country: str,
+    city: str,
     model: str,
     ollama_url: str,
 ) -> tuple[str, str]:
   """
-  Runs ONCE at startup: resolves the main business language for `country`.
-  Uses direct English when appropriate, otherwise translates via Ollama.
+  Runs ONCE at startup: always asks Qwen for the spoken language of `city`
+  and generates a single-line DM template containing `{BUSINESS_NAME}`.
   """
-  language = detect_business_language(country, model, ollama_url)
+  try:
+    lang_raw = call_ollama(
+        system_prompt=(
+            "Output ONLY the primary spoken language of the given city in one or "
+            "two words (e.g., Spanish, French, Arabic, English, Italian). No extra text."
+        ),
+        user_prompt=f"City: {city}",
+        model=model,
+        ollama_url=ollama_url,
+        num_predict=20,
+        temperature=0.0,
+    )
+  except Exception as exc:
+    sys.exit(colorize(f"Error: Ollama language detection failed: {exc}", RED))
+
+  words = re.findall(r"[A-Za-zÀ-ÿ-]+", lang_raw)
+  if not words:
+    sys.exit(
+        colorize(
+            f"Error: Qwen did not return a valid language for city '{city}': {lang_raw}",
+            RED,
+        )
+    )
+  language = words[-1].lower()
+  print(colorize(f"city : {city} | language : {language}", CYAN))
+
   print(
       colorize(
-          f"country : {country} | language : {language} | model : {model}",
-          CYAN,
-      )
-  )
-
-  if language.lower() == "english":
-    return language, ENGLISH_DM_TEMPLATE
-
-  print(
-      colorize(
-          f"ollama generate message in {language} for ({country})...",
+          f"ollama generate message in {language} for ({city})...",
           MAGENTA,
       )
   )
   try:
     template = call_ollama(
         system_prompt=(
-            f"You write short cold outreach DMs strictly in {language}. "
-            "Output ONLY a single-line message with no quotes, notes, or "
-            "explanations."
+            f"You write short cold outreach DMs in {language}. Output ONLY "
+            "the message text on a single line with no quotes, notes, or "
+            "explanations. Always keep {BUSINESS_NAME} as the placeholder and "
+            "always end with bourais business."
         ),
         user_prompt=(
-            f"Translate the DM below accurately into {language}.\n"
-            "Keep {BUSINESS_NAME} unchanged.\n"
-            "Always end with: bourais business\n"
-            "Keep it on a single line.\n\n"
-            f"ORIGINAL:\n{ENGLISH_DM_TEMPLATE}"
+            f"City: {city}\n"
+            f"Spoken language: {language}\n"
+            "Translate and adapt this exact message for {BUSINESS_NAME} into "
+            f"{language}, keeping {{BUSINESS_NAME}} intact and always ending "
+            "with bourais business:\n\n"
+            "Hi! I found your business on Google Maps and noticed you don't seem "
+            "to have a website.\n\n"
+            "I'm a web developer, and I think your business could benefit from a "
+            "simple website where customers can discover your services, photos, "
+            "opening hours and contact information.\n\n"
+            "I'd be happy to create a personalized website demo for your "
+            "business, completely free, with no obligation.\n\n"
+            "Would you be interested in seeing it?\n\n"
+            "Best regards!\n"
+            "bourais business"
         ),
         model=model,
         ollama_url=ollama_url,
         num_predict=220,
-        temperature=0.1,
+        temperature=0.25,
     )
   except Exception as exc:
-    print(colorize(f"Ollama error ({exc}) -> using English DM template", RED))
-    return language, ENGLISH_DM_TEMPLATE
+    sys.exit(colorize(f"Error: Ollama message generation failed: {exc}", RED))
 
-  if not template or len(template) < 60:
-    print(
-        colorize("Invalid/short DM translation -> using English DM template", YELLOW)
-    )
-    return language, ENGLISH_DM_TEMPLATE
+  if not template:
+    sys.exit(colorize("Error: Ollama returned an empty DM template.", RED))
 
   if "{BUSINESS_NAME}" not in template:
     template = template.replace("{business_name}", "{BUSINESS_NAME}")
-
-  if not template.lower().endswith("bourais business"):
-    template = f"{template.rstrip()} bourais business"
-
   return language, template
 
 
@@ -515,10 +473,11 @@ def main() -> None:
   parser = argparse.ArgumentParser(
       description=(
           "Hands-free Instagram DM sender using Ollama (qwen2.5:7b) once at"
-          " startup and `sent_instagram.log` deduplication."
+          " startup based on city language and `sent_instagram.log` deduplication."
       )
   )
-  parser.add_argument("csv_file", help="Path to <country>_instagram_leads.csv")
+  parser.add_argument("csv_file", help="Path to <city>_instagram_leads.csv")
+  parser.add_argument("--city", default="", help="Optional city override (defaults to CSV filename)")
   parser.add_argument(
       "--model",
       default="qwen2.5:7b",
@@ -578,9 +537,9 @@ def main() -> None:
   )
   sent_set = load_sent_set(all_logs)
 
-  country = extract_country(csv_path)
+  city = args.city.strip() if args.city.strip() else extract_city(csv_path)
   _, dm_template = detect_language_and_generate_dm(
-      country=country,
+      city=city,
       model=args.model,
       ollama_url=args.ollama_url,
   )
@@ -590,9 +549,7 @@ def main() -> None:
   total_leads = len(all_leads)
   csv_line_count = count_csv_lines(csv_path)
 
-  effective_limit = (
-      min(args.limit, 40) if args.limit > 0 else min(csv_line_count, 40)
-  )
+  effective_limit = min(args.limit, 40) if args.limit > 0 else min(csv_line_count, 40)
   print(
       colorize(
           f"get {total_leads} accounts from {csv_path.name} "

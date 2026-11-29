@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Hands-free cold email outreach script for `<country>_email_leads.csv`.
-- Extracts country name from CSV filename (e.g., `spain`).
-- Uses `COUNTRY_LANGUAGE_MAP` / Ollama (`qwen2.5:7b`) ONCE at startup to resolve
-  the country's main business language and generate the email template.
+Hands-free cold email outreach script for `<city>_email_leads.csv`.
+- Extracts city name from CSV filename (e.g., `dublin` or `sevilla`).
+- Contacts Ollama (`qwen2.5:7b`) ONCE at startup to detect the spoken language
+  of that city and generate the outreach email in that language.
 - Checks `sent_email.log` before every send and skips already-logged emails.
 - Sends via SMTP, appends newly sent emails to `sent_email.log`, and prints a
   final summary.
@@ -24,46 +24,6 @@ import requests
 
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-
-COUNTRY_LANGUAGE_MAP = {
-    "ireland": "English",
-    "united kingdom": "English",
-    "uk": "English",
-    "england": "English",
-    "scotland": "English",
-    "wales": "English",
-    "united states": "English",
-    "usa": "English",
-    "canada": "English",
-    "australia": "English",
-    "new zealand": "English",
-    "spain": "Spanish",
-    "españa": "Spanish",
-    "italy": "Italian",
-    "italia": "Italian",
-    "france": "French",
-    "germany": "German",
-    "portugal": "Portuguese",
-    "morocco": "French",
-    "maroc": "French",
-    "belgium": "French",
-    "switzerland": "German",
-    "netherlands": "Dutch",
-}
-
-ENGLISH_SUBJECT = "Website demo for {BUSINESS_NAME}"
-ENGLISH_BODY = (
-    "Hi {BUSINESS_NAME}! I found your business on Google Maps and noticed you don't seem to "
-    "have a website.\n\n"
-    "I'm a web developer, and I think your business could benefit from a "
-    "simple website where customers can discover your services, photos, "
-    "opening hours and contact information.\n\n"
-    "I'd be happy to create a personalized website demo for your business, "
-    "completely free, with no obligation.\n\n"
-    "Would you be interested in seeing it?\n\n"
-    "Best regards!\n"
-    "bourais business"
-)
 
 # Distinct ANSI colors per step
 RESET = "\033[0m"
@@ -94,30 +54,73 @@ def load_dotenv_if_present(env_path: Path) -> None:
       os.environ[k] = v
 
 
-def extract_country(csv_path: Path) -> str:
+def extract_city(csv_path: Path) -> str:
   stem = csv_path.stem.lower()
   cleaned = re.sub(
       r"(_email_leads|_emails_leads|_mail_leads|_email|_emails|_leads)$",
       "",
       stem,
   )
-  country = cleaned.replace("_", " ").strip()
-  if not country:
+  city = cleaned.replace("_", " ").strip()
+  if not city:
     sys.exit(
-        colorize(f"Error: Cannot detect country from '{csv_path.name}'.", RED)
+        colorize(f"Error: Cannot detect city from '{csv_path.name}'.", RED)
     )
-  return country
+  return city
 
 
-def extract_clean_email_parts(raw: str, country: str) -> tuple[str, str]:
+def strip_thinking_blocks(raw: str) -> str:
+  text = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
+  if "</think>" in text:
+    text = text.split("</think>")[-1].strip()
+  return re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
+
+
+def detect_city_language(city: str, model: str, ollama_url: str) -> str:
+  """Always ask Qwen for the primary spoken language of `city`."""
+  payload = {
+      "model": model,
+      "stream": False,
+      "think": False,
+      "messages": [
+          {
+              "role": "system",
+              "content": (
+                  "Output ONLY the primary spoken language of the given city in "
+                  "one or two words (e.g., Spanish, French, Arabic, English, "
+                  "Italian, German). No punctuation or extra text."
+              ),
+          },
+          {"role": "user", "content": f"City: {city}"},
+      ],
+      "options": {"temperature": 0.0, "num_predict": 20},
+  }
+  try:
+    resp = requests.post(ollama_url, json=payload, timeout=150)
+    resp.raise_for_status()
+    raw = strip_thinking_blocks(
+        (resp.json().get("message") or {}).get("content", "")
+    )
+  except Exception as exc:
+    sys.exit(colorize(f"Error: Ollama language detection failed: {exc}", RED))
+
+  words = re.findall(r"[A-Za-zÀ-ÿ-]+", raw)
+  if not words:
+    sys.exit(
+        colorize(
+            f"Error: Qwen did not return a valid language for city '{city}': {raw}",
+            RED,
+        )
+    )
+  return words[-1].lower()
+
+
+def extract_clean_email_parts(raw: str, language: str) -> tuple[str, str]:
   """Extract clean SUBJECT and BODY from model output."""
   if not raw:
     return "", ""
 
-  text = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-  if "</think>" in text:
-    text = text.split("</think>")[-1].strip()
-  text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
+  text = strip_thinking_blocks(raw)
 
   matches = list(
       re.finditer(r"(?:^|\n)\s*SUBJECT\s*:", text, flags=re.IGNORECASE)
@@ -146,102 +149,71 @@ def extract_clean_email_parts(raw: str, country: str) -> tuple[str, str]:
 
   default_subject = (
       "Página web para {BUSINESS_NAME}"
-      if country.lower() in ("spain", "espana", "españa")
+      if language == "spanish"
       else "Website for {BUSINESS_NAME}"
   )
   return default_subject, text
 
 
-def detect_business_language(country: str, model: str, ollama_url: str) -> str:
-  mapped = COUNTRY_LANGUAGE_MAP.get(country.strip().lower())
-  if mapped:
-    return mapped
-
-  payload = {
-      "model": model,
-      "stream": False,
-      "messages": [
-          {
-              "role": "system",
-              "content": (
-                  "Output ONLY the primary language used for business emails in "
-                  "the given country, in ONE word (e.g., English, Polish, "
-                  "Greek, Arabic). No extra text."
-              ),
-          },
-          {"role": "user", "content": f"Country: {country}"},
-      ],
-      "options": {"temperature": 0.0, "num_predict": 15},
-  }
-  try:
-    resp = requests.post(ollama_url, json=payload, timeout=60)
-    resp.raise_for_status()
-    raw = (resp.json().get("message") or {}).get("content", "")
-    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-    words = re.findall(r"[A-Za-zÀ-ÿ-]+", raw)
-    return words[0].capitalize() if words else "English"
-  except Exception:
-    return "English"
-
-
 def generate_startup_message(
-    country: str,
+    city: str,
     model: str,
     ollama_url: str,
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
   """
-  Runs ONCE at startup: resolves the main business language for `country`.
-  Uses direct English when appropriate, otherwise translates via Ollama.
+  Runs ONCE at startup: asks Qwen for the spoken language of `city`,
+  then generates the outreach email in that language.
+  Returns (language, subject_template, body_template).
   """
-  target_lang = detect_business_language(country, model, ollama_url)
+  language = detect_city_language(city, model, ollama_url)
+  print(colorize(f"city : {city} | language : {language} | model : {model}", CYAN))
   print(
       colorize(
-          f"country : {country} | language : {target_lang} | model : {model}",
-          CYAN,
-      )
-  )
-
-  if target_lang.lower() == "english":
-    return ENGLISH_SUBJECT, ENGLISH_BODY
-
-  print(
-      colorize(
-          f"ollama translating message into {target_lang} for ({country})...",
+          f"ollama generate a message in {language} for ({city})...",
           MAGENTA,
       )
   )
 
   prompt = (
-      f"Translate the email below accurately into {target_lang}.\n"
-      "Keep {BUSINESS_NAME} unchanged.\n"
-      "Always end the body with:\n"
+      f"Target city: {city}\n"
+      f"Spoken language: {language}\n"
+      "Translate and adapt this exact message for {BUSINESS_NAME} into "
+      f"{language}, keeping {{BUSINESS_NAME}} intact and always ending "
+      "the message with bourais business:\n\n"
+      "Hi! I found your business on Google Maps and noticed you don't seem to "
+      "have a website.\n\n"
+      "I'm a web developer, and I think your business could benefit from a "
+      "simple website where customers can discover your services, photos, "
+      "opening hours and contact information.\n\n"
+      "I'd be happy to create a personalized website demo for your business, "
+      "completely free, with no obligation.\n\n"
+      "Would you be interested in seeing it?\n\n"
+      "Best regards!\n"
       "bourais business\n\n"
-      "Do not add extra sentences, commentary, or explanations.\n\n"
-      "ORIGINAL:\n"
-      f"{ENGLISH_BODY}\n\n"
-      "Respond ONLY in this format:\n"
+      f"Write ONLY in {language} (no English commentary).\n"
+      "Format:\n"
       "SUBJECT: <short subject>\n"
       "BODY:\n"
-      "<translated email>"
+      "<email body>"
   )
 
   payload = {
       "model": model,
       "stream": False,
+      "think": False,
       "messages": [
           {
               "role": "system",
               "content": (
-                  f"You are a professional business translator. Translate "
-                  f"strictly into {target_lang} using SUBJECT: and BODY:. "
-                  "Output nothing else."
+                  f"Output ONLY the final email in {language} using SUBJECT: "
+                  "and BODY:. Never explain your reasoning or repeat instructions."
               ),
           },
           {"role": "user", "content": prompt},
       ],
       "options": {
-          "temperature": 0.1,
-          "num_predict": 400,
+          "temperature": 0.25,
+          "num_predict": 300,
       },
   }
 
@@ -250,24 +222,21 @@ def generate_startup_message(
     resp.raise_for_status()
     raw = (resp.json().get("message") or {}).get("content", "")
   except Exception as exc:
-    print(colorize(f"Ollama error ({exc}) -> using English template", RED))
-    return ENGLISH_SUBJECT, ENGLISH_BODY
+    sys.exit(colorize(f"Error: Ollama failed: {exc}", RED))
 
-  subject, body = extract_clean_email_parts(raw, country)
-  if not subject or len(body) < 80:
-    print(
-        colorize("Invalid/short translation -> using English template", YELLOW)
+  subject, body = extract_clean_email_parts(raw, language)
+  if not subject or not body:
+    sys.exit(
+        colorize(
+            f"Error: Could not parse clean SUBJECT/BODY from Ollama output:\n{raw}",
+            RED,
+        )
     )
-    return ENGLISH_SUBJECT, ENGLISH_BODY
 
   if "{BUSINESS_NAME}" not in subject and "{BUSINESS_NAME}" not in body:
     subject = subject.replace("{business_name}", "{BUSINESS_NAME}")
     body = body.replace("{business_name}", "{BUSINESS_NAME}")
-
-  if not body.lower().endswith("bourais business"):
-    body = f"{body.rstrip()}\n\nbourais business"
-
-  return subject, body
+  return language, subject, body
 
 
 def normalize_email(val: str) -> str:
@@ -440,9 +409,10 @@ def main() -> None:
   load_dotenv_if_present(Path(".env"))
 
   parser = argparse.ArgumentParser(
-      description="Send cold emails using Ollama once at startup."
+      description="Send cold emails using Ollama once at startup based on city language."
   )
-  parser.add_argument("csv_file", help="Path to <country>_email_leads.csv")
+  parser.add_argument("csv_file", help="Path to <city>_email_leads.csv")
+  parser.add_argument("--city", default="", help="Optional city override (defaults to CSV filename)")
   parser.add_argument("--model", default="qwen2.5:7b")
   parser.add_argument("--ollama-url", default=OLLAMA_CHAT_URL)
   parser.add_argument(
@@ -489,9 +459,9 @@ def main() -> None:
       )
   )
 
-  country = extract_country(csv_path)
-  subject_tpl, body_tpl = generate_startup_message(
-      country=country,
+  city = args.city.strip() if args.city.strip() else extract_city(csv_path)
+  _, subject_tpl, body_tpl = generate_startup_message(
+      city=city,
       model=args.model,
       ollama_url=args.ollama_url,
   )
@@ -506,10 +476,7 @@ def main() -> None:
   total_leads = len(all_leads)
 
   csv_line_count = count_csv_lines(csv_path)
-
-  effective_limit = (
-      min(args.limit, 80) if args.limit > 0 else min(csv_line_count, 80)
-  )
+  effective_limit = min(args.limit, 80) if args.limit > 0 else min(csv_line_count, 80)
 
   print(colorize(f"limit set to {effective_limit} (from {csv_path.name})", CYAN))
 
