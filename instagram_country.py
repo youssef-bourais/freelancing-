@@ -52,7 +52,7 @@ COUNTRY_LANGUAGE_MAP = {
 }
 
 ENGLISH_DM_TEMPLATE = (
-    "Hi {BUSINESS_NAME}! I found your business on Google Maps and noticed you "
+    "Hi! I found your business on Google Maps and noticed you "
     "don't seem to have a website. I'm a web developer, and I think your "
     "business could benefit from a simple website where customers can discover "
     "your services, photos, opening hours and contact information. I'd be "
