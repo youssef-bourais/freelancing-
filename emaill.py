@@ -476,7 +476,8 @@ def main() -> None:
   total_leads = len(all_leads)
 
   csv_line_count = count_csv_lines(csv_path)
-  effective_limit = min(args.limit, 80) if args.limit > 0 else min(csv_line_count, 80)
+  # effective_limit = min(args.limit, 80) if args.limit > 0 else min(csv_line_count, 80)
+  effective_limit = min(args.limit, 140) if args.limit > 0 else min(csv_line_count, 140)
 
   print(colorize(f"limit set to {effective_limit} (from {csv_path.name})", CYAN))
 

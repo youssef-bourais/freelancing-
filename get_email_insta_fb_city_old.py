@@ -32,6 +32,11 @@ import unicodedata
 
 import requests
 
+import urllib.request
+import urllib.error
+import json
+
+
 try:
   from dotenv import load_dotenv
 
@@ -338,14 +343,11 @@ def export_three_channel_csvs(
         name = (row.get("Business name") or "").strip()
         if not name:
           continue
-        em_val = (row.get("Email") or "").strip()
-        ig_val = "" if em_val else (row.get("Instagram") or "").strip()
-        fb_val = "" if (em_val or ig_val) else (row.get("Facebook") or "").strip()
         all_rows.append({
             "Business name": name,
-            "Email": em_val,
-            "Instagram": ig_val,
-            "Facebook": fb_val,
+            "Email": (row.get("Email") or "").strip(),
+            "Instagram": (row.get("Instagram") or "").strip(),
+            "Facebook": (row.get("Facebook") or "").strip(),
         })
 
   print("\n[Summary] Exporting strictly deduplicated files by contact channel...")
@@ -359,6 +361,33 @@ def export_three_channel_csvs(
       out_dir / f"{city_slug}_facebook_leads.csv", "Facebook", all_rows
   )
 
+
+
+def check_serper_key_or_exit(api_key: str) -> None:
+  req = urllib.request.Request(
+      "https://google.serper.dev/search",
+      data=json.dumps({"q": "test"}).encode("utf-8"),
+      headers={
+          "X-API-KEY": api_key,
+          "Content-Type": "application/json",
+      },
+      method="POST",
+  )
+  try:
+    with urllib.request.urlopen(req, timeout=15) as resp:
+      if resp.status != 200:
+        print(f"[ERROR] SERPER_API_KEY check failed with HTTP {resp.status}.")
+        sys.exit(2)
+  except urllib.error.HTTPError as exc:
+    body = exc.read().decode("utf-8", errors="replace")[:300]
+    print(
+        f"[ERROR] SERPER_API_KEY is invalid or out of credits (HTTP"
+        f" {exc.code}): {body}"
+    )
+    sys.exit(2)
+  except Exception as exc:
+    print(f"[ERROR] Failed to verify SERPER_API_KEY: {exc}")
+    sys.exit(2)
 
 def main() -> None:
   parser = argparse.ArgumentParser(
@@ -446,6 +475,7 @@ def main() -> None:
   if not os.getenv("SERPER_API_KEY", "").strip():
     sys.exit("Error: SERPER_API_KEY is not set in environment or .env.")
 
+  check_serper_key_or_exit(os.getenv("SERPER_API_KEY", "").strip())
   scraper_dir = Path(args.scraper_dir).resolve()
   scrape_py = scraper_dir / "scripts" / "scrape.py"
   enrich_script = Path(args.enrich_script).resolve()

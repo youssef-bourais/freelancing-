@@ -497,23 +497,21 @@ def main() -> None:
         known_emails.add(em)
       time.sleep(args.delay)
 
-      if not lead["Email"]:
-        ig = find_social(
-            api_key, bname, args.city, "Instagram", args.country, args.lang
-        )
-        if ig and ig.casefold() not in known_instagrams:
-          lead["Instagram"] = ig
-          known_instagrams.add(ig.casefold())
-        time.sleep(args.delay)
+      ig = find_social(
+          api_key, bname, args.city, "Instagram", args.country, args.lang
+      )
+      if ig and ig.casefold() not in known_instagrams:
+        lead["Instagram"] = ig
+        known_instagrams.add(ig.casefold())
+      time.sleep(args.delay)
 
-      if not lead["Email"] and not lead["Instagram"]:
-        fb = find_social(
-            api_key, bname, args.city, "Facebook", args.country, args.lang
-        )
-        if fb and fb.casefold() not in known_facebooks:
-          lead["Facebook"] = fb
-          known_facebooks.add(fb.casefold())
-        time.sleep(args.delay)
+      fb = find_social(
+          api_key, bname, args.city, "Facebook", args.country, args.lang
+      )
+      if fb and fb.casefold() not in known_facebooks:
+        lead["Facebook"] = fb
+        known_facebooks.add(fb.casefold())
+      time.sleep(args.delay)
 
       known_businesses.add(b_key)
       saved_rows.append(lead)
