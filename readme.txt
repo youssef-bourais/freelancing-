@@ -4,6 +4,7 @@ A collection of tools and scripts designed to automate the scraping of business 
 
 ## Features
 
+
 - **Google Maps Scraping**: Automated scraping of business locations and details.
 - **Enrichment**:
   - Email extraction.
